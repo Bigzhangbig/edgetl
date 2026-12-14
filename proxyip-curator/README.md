@@ -69,7 +69,7 @@ docker run -d --name proxyip-curator --restart=unless-stopped \
 3. 探测新候选
 4. 合并存活的旧条目 + 通过的新条目 → 按延迟排序 → 截断 `MAX_KEEP`
 5. PATCH gist
-6. 回读 gist 确认
+6. 检查 PATCH 响应后重新读取同一文件，按截断后的整个 JSON 数组验证（含顺序与字段，不比较排版）。HTTP 错误、响应不可用、回读被截断或不一致都以非零退出。写入结果不明时请先查 Gist 版本历史；不会自动再次写入或用旧版覆盖并发改动。
 
 > 若某轮合并结果为 0,保留原 gist(避免 API 抽风清空)。
 

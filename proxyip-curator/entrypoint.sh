@@ -12,7 +12,11 @@ fi
 
 while :; do
   log "=== cycle start ==="
-  /app/run.sh || log "cycle exited non-zero (continuing)"
-  log "=== cycle done, sleep ${INTERVAL_SEC}s ==="
+  if /app/run.sh; then
+    log "=== cycle done ==="
+  else
+    log "=== cycle failed; no confirmed publication ==="
+  fi
+  log "sleep ${INTERVAL_SEC}s"
   sleep "$INTERVAL_SEC"
 done

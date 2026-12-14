@@ -198,3 +198,58 @@ classify_checker_egress() {
     printf 'v6\n'
   fi
 }
+
+# Keep the response body separate from the HTTP status. Neither the token
+# nor the uploaded data should be included in process arguments / logs.
+gist_request() {
+  local method=$1 response=$2 status
+  shift 2
+  status=$(curl -q -fsS --connect-timeout 10 --max-time 60 -X "$method" \
+    -H @- -H "Accept: application/vnd.github+json" \
+    -o "$response" -w '%{http_code}' "$@" \
+    "https://api.github.com/gists/$GIST_ID" <<<"Authorization: Bearer $GIST_TOKEN") || return 1
+  [ "$status" = 200 ]
+}
+
+fetch_current() {
+  local response="$WORK/gist-get.json"
+  gist_request GET "$response" || return 1
+  jq -ecs --arg id "$GIST_ID" --arg f "$GIST_FILENAME" '
+    select(length == 1) | .[0] | select(.id == $id and .message == null)
+    | .files[$f] | select(.truncated != true and (.content | type == "string"))
+    | .content | fromjson | arrays
+  ' "$response" 2>/dev/null
+}
+
+publish_verified_gist() {
+  local input=$1 expected="$WORK/expected.json" actual="$WORK/actual.json"
+  local body="$WORK/patch.json" response="$WORK/gist-patch.json" count
+  [[ "$MAX_KEEP" =~ ^[1-9][0-9]*$ ]] || { log "ERROR: invalid MAX_KEEP"; return 1; }
+  jq -ecs --argjson n "$MAX_KEEP" '
+    select(length == 1) | .[0] | arrays | select(length > 0) | .[:$n]
+  ' "$input" > "$expected" || return 1
+  count=$(jq -er 'length' "$expected") || return 1
+  jq -n --arg f "$GIST_FILENAME" --slurpfile rows "$expected" '
+    {files: {($f): {content: ("[\n  " + ($rows[0] | map(tojson) | join(",\n  ")) + "\n]")}}}
+  ' > "$body" || return 1
+  log "uploading $count entries..."
+  if ! gist_request PATCH "$response" -H 'Content-Type: application/json' --data-binary "@$body" ||
+     ! jq -es --arg id "$GIST_ID" --arg f "$GIST_FILENAME" '
+       length == 1 and (.[0] | .id == $id and .message == null and .errors == null
+         and (.updated_at | type == "string" and length > 0)
+         and (.files[$f] | type == "object"))
+     ' "$response" >/dev/null 2>&1; then
+    log "ERROR: PATCH failed or unconfirmed; check Gist history before retrying"
+    return 1
+  fi
+
+  # Do not issue a second PATCH on an ambiguous result: it could overwrite a newer edit.
+  sleep 3 || return 1
+  if ! fetch_current > "$actual" ||
+     ! jq -en --slurpfile expected "$expected" --slurpfile actual "$actual" \
+          '$expected == $actual' >/dev/null; then
+    log "ERROR: read-back failed or content differs; publication NOT verified"
+    return 1
+  fi
+  log "verified all $count entries"
+}

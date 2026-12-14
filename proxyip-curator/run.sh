@@ -97,28 +97,6 @@ probe_list() {
   <"$in" xargs -P "$PROBE_CONCURRENCY" -I {} bash -c 'probe_one "$@"' _ {} >> "$out"
 }
 
-# ---------- fetch current gist state ----------
-fetch_current() {
-  local url="https://api.github.com/gists/${GIST_ID}"
-  curl -fsS -H "Authorization: Bearer $GIST_TOKEN" \
-       -H "Accept: application/vnd.github+json" "$url" \
-    | jq -r --arg f "$GIST_FILENAME" '.files[$f].content // ""'
-}
-
-# ---------- upload ----------
-upload() {
-  local content=$1
-  local body
-  body=$(jq -n --arg f "$GIST_FILENAME" --arg c "$content" \
-    '{files: {($f): {content: $c}}}')
-  curl -sS -X PATCH \
-    -H "Authorization: Bearer $GIST_TOKEN" \
-    -H "Accept: application/vnd.github+json" \
-    -d "$body" \
-    "https://api.github.com/gists/${GIST_ID}" \
-    | jq -r '.updated_at // .message // "no response"'
-}
-
 # ---------- extract ip:port from sources ----------
 # each source can be:
 #   - json array of {ip, port, ...} or {proxyip: "ip:port"}
@@ -289,24 +267,9 @@ fi
 kept=$(jq 'length' "$merged_json")
 log "merged good: $kept"
 
-# 5. Truncate + upload
-# ponytail: 单条 compact, 数组换行; gist 里可读又不臃肿
-truncated=$(jq --argjson n "$MAX_KEEP" '.[:$n]' "$merged_json")
-content=$(echo "$truncated" | jq -r 'map(tojson) | "[\n  " + join(",\n  ") + "\n]"')
-
+# 5–6. A no-op is not a publication; never overwrite a list with an empty array.
 if [ "$kept" -eq 0 ]; then
   log "WARN: 0 good proxies. keeping gist unchanged to avoid wiping."
   exit 0
 fi
-
-log "uploading $kept entries..."
-upload "$content"
-
-# 6. Re-verify uploaded content (spot check top 10 to confirm gist round-tripped)
-sleep 3
-after=$(fetch_current | jq 'length? // 0' 2>/dev/null || echo 0)
-log "gist now has $after entries"
-
-if [ "$after" != "$kept" ] && [ "$kept" -lt "$MAX_KEEP" ]; then
-  log "WARN: upload mismatch (expected $kept, got $after)"
-fi
+publish_verified_gist "$merged_json" || exit 1
